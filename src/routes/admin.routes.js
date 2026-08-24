@@ -86,6 +86,7 @@ router.get('/recent-transactions', authenticateAdmin, admin.getRecentTransaction
 // ── Order management (authenticateAdmin) ─────────────────────────────────────
 router.get('/orders', authenticateAdmin, admin.listOrders);
 router.get('/orders/:orderNumber', authenticateAdmin, admin.getOrderDetails);
+router.post('/orders/:orderNumber/viewed', authenticateAdmin, admin.markOrderViewed);
 router.put('/orders/:orderNumber/status', authenticateAdmin, admin.updateOrderStatus);
 // Undo an accidental cancellation — returns the order to pending so it can be completed
 router.post('/orders/:orderNumber/reopen', authenticateAdmin, admin.reopenOrder);
