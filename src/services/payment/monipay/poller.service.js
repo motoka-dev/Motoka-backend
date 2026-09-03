@@ -18,37 +18,39 @@ import {
 import { validatePaymentAmount, AmountValidationError } from '../validation/amount.validator.js';
 import { PaymentSuccessService } from '../payment-success.service.js';
 import { logPaymentAudit } from '../audit.service.js';
-import { MonicreditAdapter } from './index.js';
+import { MonipayAdapter } from './index.js';
 
 /**
- * Monicredit Pending Transaction Poller
+ * Monipay Pending Transaction Poller
  *
- * Exists because Monicredit's webhook flow has never delivered to this account.
- * Every successful Monicredit payment to date was admin-fulfilled manually.
- * This service is the automated equivalent: it polls Monicredit's
- * verify-transaction endpoint for any txn we initialised but haven't heard
- * back on, and routes the approved ones through the same fulfilment path
- * the webhook would.
+ * Ported from the Monicredit poller — this account's experience was that
+ * Monicredit's webhook never reliably delivered, and every successful
+ * payment had to be admin-fulfilled manually until this poller filled the
+ * gap. Carrying the same safety net forward for Monipay rather than trusting
+ * webhooks alone on day one: it polls Monipay's verify-transaction endpoint
+ * for any txn we initialised but haven't heard back on, and routes the
+ * approved ones through the same fulfilment path the webhook would.
  *
- * Once Monicredit confirms and enables their webhook, the webhook becomes
- * the fast path and this poller becomes the safety net — both writing
+ * Once Monipay's webhook is confirmed reliable in production, the webhook
+ * becomes the fast path and this poller stays the safety net — both write
  * through the same `processPaymentSuccess` RPC, which is idempotent.
  *
  * Design notes:
- *   - Polls only `pending` Monicredit transactions younger than `maxAgeHours`.
+ *   - Polls only `pending` Monipay transactions younger than `maxAgeHours`.
  *     Stale rows beyond that are swept to `abandoned` so the poll set stays small.
- *   - Verification result is structured (`state: approved|pending|failed|unknown`)
- *     so we never accidentally credit a payment Monicredit hasn't approved.
- *   - Amount tolerance is configurable via MONICREDIT_AMOUNT_TOLERANCE_BPS,
+ *   - Uses the adapter's standard verifyPayment() shape ({success, status,
+ *     amount}) rather than a bespoke one, so this stays consistent with the
+ *     gateway interface every other adapter conforms to.
+ *   - Amount tolerance is configurable via MONIPAY_AMOUNT_TOLERANCE_BPS,
  *     same envelope the webhook handler uses.
  *   - Disabled by default in production; opt in by setting
- *     MONICREDIT_POLLER_ENABLED=true.
+ *     MONIPAY_POLLER_ENABLED=true.
  */
-class MonicreditPoller {
+class MonipayPoller {
   constructor() {
-    this.intervalMs = parseInt(process.env.MONICREDIT_POLLER_INTERVAL_MS || '60000', 10);
-    this.maxAgeHours = parseInt(process.env.MONICREDIT_POLLER_MAX_AGE_HOURS || '24', 10);
-    this.batchSize = parseInt(process.env.MONICREDIT_POLLER_BATCH_SIZE || '20', 10);
+    this.intervalMs = parseInt(process.env.MONIPAY_POLLER_INTERVAL_MS || '60000', 10);
+    this.maxAgeHours = parseInt(process.env.MONIPAY_POLLER_MAX_AGE_HOURS || '24', 10);
+    this.batchSize = parseInt(process.env.MONIPAY_POLLER_BATCH_SIZE || '20', 10);
     this.tickInterval = null;
     this.isRunning = false;
     this.isTicking = false;
@@ -58,33 +60,32 @@ class MonicreditPoller {
 
   start() {
     if (this.isRunning) {
-      logWarn('[Monicredit Poller] Already running');
+      logWarn('[Monipay Poller] Already running');
       return;
     }
 
-    const enabled = process.env.MONICREDIT_POLLER_ENABLED !== 'false';
+    const enabled = process.env.MONIPAY_POLLER_ENABLED !== 'false';
     if (!enabled) {
-      logInfo('[Monicredit Poller] Disabled via MONICREDIT_POLLER_ENABLED=false');
+      logInfo('[Monipay Poller] Disabled via MONIPAY_POLLER_ENABLED=false');
       return;
     }
 
-    logInfo('[Monicredit Poller] Starting', {
+    logInfo('[Monipay Poller] Starting', {
       intervalMs: this.intervalMs,
       maxAgeHours: this.maxAgeHours,
       batchSize: this.batchSize
     });
 
     this.isRunning = true;
-    // Run once immediately so we don't wait the full interval at startup
-    this.tick().catch(err => logError('[Monicredit Poller] Initial tick failed', { error: err.message }));
+    this.tick().catch(err => logError('[Monipay Poller] Initial tick failed', { error: err.message }));
     this.tickInterval = setInterval(() => {
-      this.tick().catch(err => logError('[Monicredit Poller] Tick failed', { error: err.message }));
+      this.tick().catch(err => logError('[Monipay Poller] Tick failed', { error: err.message }));
     }, this.intervalMs);
   }
 
   stop() {
     if (!this.isRunning) return;
-    logInfo('[Monicredit Poller] Stopping');
+    logInfo('[Monipay Poller] Stopping');
     if (this.tickInterval) {
       clearInterval(this.tickInterval);
       this.tickInterval = null;
@@ -101,9 +102,8 @@ class MonicreditPoller {
   }
 
   async tick() {
-    // Guard against tick overlap if a previous tick takes longer than the interval.
     if (this.isTicking) {
-      logDebug('[Monicredit Poller] Skipping tick — previous tick still running');
+      logDebug('[Monipay Poller] Skipping tick — previous tick still running');
       return;
     }
     this.isTicking = true;
@@ -114,31 +114,26 @@ class MonicreditPoller {
       const supabaseAdmin = getSupabaseAdmin();
       const cutoff = new Date(Date.now() - this.maxAgeHours * 3600 * 1000).toISOString();
 
-      // Sweep stale pendings — keeps the poll set bounded and frees virtual accounts
       const { data: swept } = await supabaseAdmin
         .from('payment_transactions')
         .update({
           status: PAYMENT_STATUS.ABANDONED,
-          cancellation_reason: 'user_abandoned', // 24h+ old pending — customer never paid
+          cancellation_reason: 'user_abandoned',
           updated_at: new Date().toISOString()
         })
-        .eq('payment_gateway', PAYMENT_GATEWAY.MONICREDIT)
+        .eq('payment_gateway', PAYMENT_GATEWAY.MONIPAY)
         .eq('status', PAYMENT_STATUS.PENDING)
         .lt('created_at', cutoff)
         .select('id, reference');
       if (swept?.length) {
         this.stats.swept += swept.length;
-        logInfo('[Monicredit Poller] Swept stale pending txns to abandoned', {
-          count: swept.length,
-          cutoff
-        });
+        logInfo('[Monipay Poller] Swept stale pending txns to abandoned', { count: swept.length, cutoff });
       }
 
-      // Active pendings to verify this tick
       const { data: pendings, error } = await supabaseAdmin
         .from('payment_transactions')
-        .select('id, reference, monicredit_order_id, amount, user_id, car_id, payment_type, metadata, created_at')
-        .eq('payment_gateway', PAYMENT_GATEWAY.MONICREDIT)
+        .select('id, reference, monipay_reference, amount, user_id, car_id, payment_type, metadata, created_at')
+        .eq('payment_gateway', PAYMENT_GATEWAY.MONIPAY)
         .eq('status', PAYMENT_STATUS.PENDING)
         .gte('created_at', cutoff)
         .order('created_at', { ascending: true })
@@ -146,24 +141,21 @@ class MonicreditPoller {
 
       if (error) {
         this.stats.errors++;
-        logError('[Monicredit Poller] Failed to query pending txns', { error: error.message });
+        logError('[Monipay Poller] Failed to query pending txns', { error: error.message });
         return;
       }
 
       if (!pendings || pendings.length === 0) {
-        logDebug('[Monicredit Poller] No pending Monicredit txns to verify');
+        logDebug('[Monipay Poller] No pending Monipay txns to verify');
         return;
       }
 
-      logDebug('[Monicredit Poller] Verifying batch', { count: pendings.length });
+      logDebug('[Monipay Poller] Verifying batch', { count: pendings.length });
 
       for (const txn of pendings) {
         await this.processTxn(txn).catch(err => {
           this.stats.errors++;
-          logError('[Monicredit Poller] processTxn failed', {
-            reference: txn.reference,
-            error: err.message
-          });
+          logError('[Monipay Poller] processTxn failed', { reference: txn.reference, error: err.message });
         });
       }
     } finally {
@@ -172,66 +164,56 @@ class MonicreditPoller {
   }
 
   async processTxn(txn) {
-    const lookupId = txn.monicredit_order_id || txn.reference;
+    const lookupId = txn.monipay_reference || txn.reference;
 
     let verifyResult;
     try {
-      verifyResult = await MonicreditAdapter.verifyPayment(lookupId);
+      verifyResult = await MonipayAdapter.verifyPayment(lookupId);
     } catch (error) {
-      // Transport error — leave the txn pending and try again next tick.
-      logDebug('[Monicredit Poller] Verify transport error — will retry', {
-        reference: txn.reference,
-        error: error.message
-      });
+      logDebug('[Monipay Poller] Verify transport error — will retry', { reference: txn.reference, error: error.message });
       return;
     }
 
-    if (verifyResult.state === 'pending') {
-      logDebug('[Monicredit Poller] Still pending', { reference: txn.reference });
+    if (verifyResult.success) {
+      await this.fulfil(txn, verifyResult);
       return;
     }
 
-    if (verifyResult.state === 'failed' || verifyResult.state === 'unknown') {
-      await updateTransactionStatus(txn.reference, { status: PAYMENT_STATUS.FAILED });
-      this.stats.failed++;
-      await logPaymentAudit({
-        eventType: 'poller_failed',
-        transactionId: txn.id,
-        reference: txn.reference,
-        userId: txn.user_id,
-        paymentGateway: 'monicredit',
-        amountKobo: txn.amount,
-        statusBefore: PAYMENT_STATUS.PENDING,
-        statusAfter: PAYMENT_STATUS.FAILED,
-        metadata: { state: verifyResult.state, inner_status: verifyResult.status }
-      }).catch(err => logError('[Monicredit Poller] Audit log failed', { error: err.message }));
-      logInfo('[Monicredit Poller] Marked failed', {
-        reference: txn.reference,
-        state: verifyResult.state,
-        inner_status: verifyResult.status
-      });
+    if (verifyResult.status === 'pending') {
+      logDebug('[Monipay Poller] Still pending', { reference: txn.reference });
       return;
     }
 
-    // state === 'approved' — fulfilment path
-    await this.fulfil(txn, verifyResult);
+    // Anything else (failed, abandoned, unknown status string) — mark failed.
+    await updateTransactionStatus(txn.reference, { status: PAYMENT_STATUS.FAILED });
+    this.stats.failed++;
+    await logPaymentAudit({
+      eventType: 'poller_failed',
+      transactionId: txn.id,
+      reference: txn.reference,
+      userId: txn.user_id,
+      paymentGateway: 'monipay',
+      amountKobo: txn.amount,
+      statusBefore: PAYMENT_STATUS.PENDING,
+      statusAfter: PAYMENT_STATUS.FAILED,
+      metadata: { status: verifyResult.status }
+    }).catch(err => logError('[Monipay Poller] Audit log failed', { error: err.message }));
+    logInfo('[Monipay Poller] Marked failed', { reference: txn.reference, status: verifyResult.status });
   }
 
   async fulfil(txn, verifyResult) {
-    // Amount validation — mirrors the webhook handler's tolerance logic so the
-    // poller never accepts a payment the webhook would reject.
-    const monicreditAmount = verifyResult.amount || 0;
-    if (monicreditAmount > 0) {
-      const toleranceBps = parseInt(process.env.MONICREDIT_AMOUNT_TOLERANCE_BPS || '200', 10);
+    const monipayAmount = verifyResult.amount || 0;
+    if (monipayAmount > 0) {
+      const toleranceBps = parseInt(process.env.MONIPAY_AMOUNT_TOLERANCE_BPS || '200', 10);
       const toleranceKobo = Math.max(1, Math.round((txn.amount * toleranceBps) / 10000));
       try {
-        validatePaymentAmount(txn.amount, monicreditAmount, toleranceKobo);
+        validatePaymentAmount(txn.amount, monipayAmount, toleranceKobo);
       } catch (error) {
         if (error instanceof AmountValidationError) {
-          logError('[Monicredit Poller] Amount mismatch beyond tolerance — refusing to credit', {
+          logError('[Monipay Poller] Amount mismatch beyond tolerance — refusing to credit', {
             reference: txn.reference,
             expected_kobo: txn.amount,
-            actual_kobo: monicreditAmount,
+            actual_kobo: monipayAmount,
             difference_kobo: error.difference,
             tolerance_kobo: toleranceKobo,
             tolerance_bps: toleranceBps
@@ -247,7 +229,7 @@ class MonicreditPoller {
     try {
       metadata = typeof txn.metadata === 'string' ? JSON.parse(txn.metadata) : (txn.metadata || {});
     } catch {
-      logError('[Monicredit Poller] Bad metadata JSON — refusing to credit', { reference: txn.reference });
+      logError('[Monipay Poller] Bad metadata JSON — refusing to credit', { reference: txn.reference });
       return;
     }
 
@@ -266,14 +248,13 @@ class MonicreditPoller {
       paymentType: orderType
     });
     if (duplicateOrder) {
-      logError('[Monicredit Poller] Recent active order exists — refusing duplicate credit', {
+      logError('[Monipay Poller] Recent active order exists — refusing duplicate credit', {
         reference: txn.reference,
         car_id: txn.car_id,
         existing_order: duplicateOrder.order_number,
         existing_order_status: duplicateOrder.status,
         existing_order_age_minutes: Math.round((Date.now() - new Date(duplicateOrder.created_at).getTime()) / 60000)
       });
-      // Mark the txn as failed since the other order has already fulfilled the purchase
       await updateTransactionStatus(txn.reference, { status: PAYMENT_STATUS.FAILED });
       return;
     }
@@ -285,7 +266,7 @@ class MonicreditPoller {
       status: PAYMENT_STATUS.SUCCESSFUL,
       channel: verifyResult.channel || 'bank_transfer',
       authorization_code: null,
-      paid_at: verifyResult.date_paid || new Date().toISOString()
+      paid_at: verifyResult.paid_at || new Date().toISOString()
     });
 
     const processResult = await processPaymentSuccess({
@@ -293,7 +274,7 @@ class MonicreditPoller {
       status: PAYMENT_STATUS.SUCCESSFUL,
       channel: verifyResult.channel || 'bank_transfer',
       authorization_code: null,
-      paid_at: verifyResult.date_paid || new Date().toISOString(),
+      paid_at: verifyResult.paid_at || new Date().toISOString(),
       orderType,
       renewalMonths: metadata.renewal_months || 12,
       selectedItems: paymentScheduleIds,
@@ -320,8 +301,7 @@ class MonicreditPoller {
           order: createdOrder
         });
       } catch (notifyError) {
-        // Payment is committed; notifications must not block the credit
-        logError('[Monicredit Poller] Side-effects failed (non-fatal)', {
+        logError('[Monipay Poller] Side-effects failed (non-fatal)', {
           reference: txn.reference,
           error: notifyError.message
         });
@@ -333,15 +313,15 @@ class MonicreditPoller {
       transactionId: updatedTxn.id,
       reference: txn.reference,
       userId: updatedTxn.user_id,
-      paymentGateway: 'monicredit',
+      paymentGateway: 'monipay',
       amountKobo: updatedTxn.amount,
       statusBefore: PAYMENT_STATUS.PENDING,
       statusAfter: PAYMENT_STATUS.SUCCESSFUL,
       metadata: { orderId: processResult.orderId, source: 'poller' }
-    }).catch(err => logError('[Monicredit Poller] Audit log failed', { error: err.message }));
+    }).catch(err => logError('[Monipay Poller] Audit log failed', { error: err.message }));
 
     this.stats.approved++;
-    logInfo('[Monicredit Poller] Credited', {
+    logInfo('[Monipay Poller] Credited', {
       reference: txn.reference,
       orderId: processResult.orderId,
       amount_kobo: updatedTxn.amount
@@ -349,4 +329,4 @@ class MonicreditPoller {
   }
 }
 
-export const monicreditPoller = new MonicreditPoller();
+export const monipayPoller = new MonipayPoller();

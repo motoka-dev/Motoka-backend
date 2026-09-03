@@ -31,7 +31,7 @@ import { apiLimiter } from './middleware/rateLimiter.js';
 import { getCorsConfig } from './config/cors.config.js';
 import paymentMetrics from './services/payment/metrics.service.js';
 import { runAutoBillingJob } from './services/payment/autoBilling.service.js';
-import { monicreditPoller } from './services/payment/monicredit/poller.service.js';
+import { monipayPoller } from './services/payment/monipay/poller.service.js';
 import { logInfo, logWarn } from './utils/logger.js';
 
 const isProduction = process.env.NODE_ENV === 'production';
@@ -43,7 +43,7 @@ if (!process.env.OPENAI_API_KEY) {
 }
 
 const productionRequiredEnvVars = [
-  'MONICREDIT_WEBHOOK_SECRET',
+  'MONIPAY_WEBHOOK_SECRET',
   'ALLOWED_ORIGINS',
 ];
 
@@ -70,7 +70,7 @@ if (isProduction) {
     });
     console.error('');
     console.error('These variables are mandatory for production security:');
-    console.error('  • MONICREDIT_WEBHOOK_SECRET: Required for webhook signature verification');
+    console.error('  • MONIPAY_WEBHOOK_SECRET: Required for webhook signature verification');
     console.error('  • ALLOWED_ORIGINS: Required for CORS origin restrictions');
     console.error('  • CLOUDINARY_*: Required for Ladipo product image uploads');
     console.error('');
@@ -122,7 +122,7 @@ app.use(helmet({
 app.use(cors(getCorsConfig()));
 
 app.use('/api/webhooks/paystack', express.raw({ type: 'application/json', limit: '2mb' }));
-app.use('/api/webhooks/monicredit', express.raw({ type: 'application/json', limit: '2mb' }));
+app.use('/api/webhooks/monipay', express.raw({ type: 'application/json', limit: '2mb' }));
 
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
@@ -604,9 +604,9 @@ app.listen(PORT, '0.0.0.0', () => {
             total: snapshot.gateways.paystack.total,
             successRate: `${paymentMetrics.getGatewaySuccessRate('paystack')}%`
           },
-          monicredit: {
-            total: snapshot.gateways.monicredit.total,
-            successRate: `${paymentMetrics.getGatewaySuccessRate('monicredit')}%`
+          monipay: {
+            total: snapshot.gateways.monipay.total,
+            successRate: `${paymentMetrics.getGatewaySuccessRate('monipay')}%`
           }
         },
         webhooks: {
@@ -690,9 +690,9 @@ app.listen(PORT, '0.0.0.0', () => {
 
   logInfo('Auto-billing job scheduled', { interval_minutes: AUTO_BILLING_INTERVAL_MS / 60000 });
 
-  // Monicredit pending-txn poller — fills in for the webhook (which hasn't
+  // Monipay pending-txn poller — fills in for the webhook (which hasn't
   // fired in this account's history). See poller.service.js for the rationale.
-  monicreditPoller.start();
+  monipayPoller.start();
 });
 
 export default app;

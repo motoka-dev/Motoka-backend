@@ -1,9 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { getSupabaseAdmin } from '../../config/supabase.js';
 import { initializeTransaction, verifyTransaction } from '../payment/paystack.service.js';
-import { initializeTransaction as initMonicredit } from '../payment/monicredit/monicredit.service.js';
-import { MonicreditNormalizer } from '../payment/monicredit/monicredit.normalizer.js';
-import { MonicreditAdapter } from '../payment/monicredit/index.js';
+import { initializeTransaction as initMonipay } from '../payment/monipay/monipay.service.js';
+import { MonipayAdapter } from '../payment/monipay/index.js';
 import { getAllStates, getDeliveryFee } from '../location.service.js';
 import { logError, logInfo, logDebug } from '../../utils/logger.js';
 import {
@@ -860,58 +859,46 @@ export async function payOrder({ orderNumber, userId, userEmail, payment_gateway
   if (error || !order) throw new Error('Order not found');
   if (order.payment_status === 'paid') throw new Error('Order already paid');
 
-  // Use email from auth token; optionally enrich with profile for Monicredit customer fields
+  // Use email from auth token
   const email = userEmail;
   if (!email) throw new Error('Could not resolve user email for payment');
 
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('first_name, last_name, phone')
-    .eq('id', userId)
-    .single();
-
   const frontendUrl = process.env.FRONTEND_URL || 'https://app.motoka.ng';
 
-  // ── Monicredit flow ─────────────────────────────────────────────────────
-  if (payment_gateway === 'monicredit') {
-    const orderId = `LADIPO-${orderNumber}`;
-    const totalAmountNaira = order.total_kobo / 100;
+  // ── Monipay flow ─────────────────────────────────────────────────────────
+  if (payment_gateway === 'monipay') {
+    const reference = `ladipo_${orderNumber}_${Date.now()}`;
+    const callback_url = `${frontendUrl}/ladipo/payment/callback`;
 
-    const rawResult = await initMonicredit({
-      order_id: orderId,
-      customer: {
-        email,
-        first_name: profile?.first_name || 'Customer',
-        last_name: profile?.last_name || 'Motoka',
-        phone: profile?.phone || '',
+    const monipayResult = await initMonipay({
+      email,
+      amount: order.total_kobo,
+      reference,
+      callback_url,
+      metadata: {
+        order_number: orderNumber,
+        payment_type: 'ladipo_parts',
+        user_id: userId,
       },
-      items: [{ item: 'Ladipo marketplace order', unit_cost: totalAmountNaira }],
-      total_amount: totalAmountNaira,
     });
-
-    const normalized = MonicreditNormalizer.normalizeInitResponse(rawResult?.data || rawResult);
-    const gatewayReference = normalized.order_id || orderId;
 
     // Store gateway reference on order so user/webhook verification uses a shared lifecycle.
     await supabase
       .from('ladipo_orders')
-      .update({ paystack_reference: gatewayReference, updated_at: new Date().toISOString() })
+      .update({ paystack_reference: reference, updated_at: new Date().toISOString() })
       .eq('id', order.id);
 
-    logInfo('[Ladipo] Monicredit payment initialised', { orderNumber, orderId, amount: totalAmountNaira });
+    logInfo('[Ladipo] Monipay payment initialised', { orderNumber, reference, amount: order.total_kobo });
 
     return {
-      gateway: 'monicredit',
-      payment_method: 'monicredit',
-      order_id: orderId,
-      reference: gatewayReference,
-      account_number: normalized.account_number,
-      bank_name: normalized.bank_name,
-      account_name: normalized.account_name,
-      total_amount: totalAmountNaira,
-      amount: totalAmountNaira,
-      expires_at: normalized.expires_at,
-      payment_url: normalized.payment_url || null,
+      gateway: 'monipay',
+      payment_method: 'monipay',
+      reference,
+      authorization_url: monipayResult.authorization_url,
+      access_code: monipayResult.access_code,
+      total_amount: order.total_kobo / 100,
+      amount: order.total_kobo / 100,
+      payment_url: monipayResult.authorization_url || null,
     };
   }
 
@@ -1163,19 +1150,19 @@ function parsePositiveInteger(value, fieldName) {
 }
 
 function resolveLadipoGateway(reference, explicitGateway) {
-  if (explicitGateway) return String(explicitGateway).toLowerCase();
-  if (String(reference || '').startsWith('LADIPO-')) return 'monicredit';
-  return 'paystack';
+  // Both gateways now use the same `ladipo_<num>_<timestamp>` reference format
+  // (Monipay's request shape mirrors Paystack's), so there's no reference-string
+  // heuristic left to sniff a gateway from — callers must pass it explicitly.
+  return explicitGateway ? String(explicitGateway).toLowerCase() : 'paystack';
 }
 
 async function verifyLadipoPaymentWithGateway(reference, gateway) {
-  if (gateway === 'monicredit') {
-    const monicreditResult = await MonicreditAdapter.verifyPayment(reference);
-    const status = String(monicreditResult.status || '').toLowerCase();
+  if (gateway === 'monipay') {
+    const monipayResult = await MonipayAdapter.verifyPayment(reference);
     return {
-      status: monicreditResult.status,
-      amountKobo: monicreditResult.amount,
-      isSuccessful: status === 'approved' || status === 'success',
+      status: monipayResult.status,
+      amountKobo: monipayResult.amount,
+      isSuccessful: monipayResult.success === true,
     };
   }
 

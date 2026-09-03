@@ -1,6 +1,6 @@
 import { getWallet, getWalletLedger, payWithWallet as payWithWalletService, WalletError } from '../../services/wallet/wallet.service.js';
-import { createTransaction, updateTransactionWithPaystackInit, getTransactionByReference, markTransactionAbandoned } from '../../services/payment/transaction.service.js';
-import { initializeTransaction, PaystackError } from '../../services/payment/paystack.service.js';
+import { createTransaction, updateTransactionWithMonipayInit, getTransactionByReference, markTransactionAbandoned } from '../../services/payment/transaction.service.js';
+import { initializeTransaction, MonipayError } from '../../services/payment/monipay/monipay.service.js';
 import { validateRenewalItemsSelection } from '../../services/payment/renewalItems.service.js';
 import { resolveStateAndLGA } from '../../services/location.service.js';
 import { getOrderById, findRecentActiveOrder } from '../../services/payment/order.service.js';
@@ -219,7 +219,7 @@ export const payWithWallet = async (req, res) => {
   }
 };
 
-// POST /api/wallet/fund  { amount_kobo }  → Paystack checkout for (credit + fee)
+// POST /api/wallet/fund  { amount_kobo }  → Monipay checkout for (credit + fee)
 export const initFunding = async (req, res) => {
   try {
     const userId = req.user.id;
@@ -245,7 +245,7 @@ export const initFunding = async (req, res) => {
       carId: null,
       amount: chargeKobo,
       paymentType: PAYMENT_TYPE.WALLET_FUNDING,
-      paymentGateway: PAYMENT_GATEWAY.PAYSTACK,
+      paymentGateway: PAYMENT_GATEWAY.MONIPAY,
       metadata: {
         payment_type: PAYMENT_TYPE.WALLET_FUNDING,
         wallet_credit_kobo: desiredKobo,
@@ -265,14 +265,15 @@ export const initFunding = async (req, res) => {
         fee_kobo: feeKobo,
         user_id: userId
       },
-      // Card + bank transfer + USSD by default. Override via env without a redeploy.
+      // Card + bank transfer by default (Monipay's documented channels are
+      // card, bank_transfer, qr — no ussd). Override via env without a redeploy.
       // The fee gross-up is computed at the (higher) card rate, so the wallet is
       // always fully funded regardless of which channel the user picks.
-      channels: (process.env.WALLET_FUNDING_CHANNELS || 'card,bank_transfer,ussd')
+      channels: (process.env.WALLET_FUNDING_CHANNELS || 'card,bank_transfer')
         .split(',').map((c) => c.trim()).filter(Boolean)
     });
 
-    await updateTransactionWithPaystackInit(transaction.reference, init);
+    await updateTransactionWithMonipayInit(transaction.reference, init);
 
     logInfo('[Wallet] Funding initialized', { reference: transaction.reference, userId, desiredKobo, chargeKobo });
 
@@ -285,7 +286,7 @@ export const initFunding = async (req, res) => {
       total_charge_kobo: chargeKobo
     }, 'Wallet funding initialized');
   } catch (error) {
-    if (error instanceof PaystackError || error instanceof WalletError) {
+    if (error instanceof MonipayError || error instanceof WalletError) {
       return paymentResponse.error(res, error.message, error.statusCode || 500);
     }
     logError('[Wallet] initFunding error', { error: error.message });

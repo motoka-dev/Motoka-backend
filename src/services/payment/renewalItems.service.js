@@ -9,7 +9,7 @@ import { logError } from '../../utils/logger.js';
 
 // Short-lived cache so duplicate calls within a single request lifecycle are free.
 // Renewal items rarely change; 60 s is safe and eliminates the N+1 re-fetch in the
-// Monicredit adapter without coupling the adapter to the controller's data.
+// Monipay adapter without coupling the adapter to the controller's data.
 let _itemsCache = null;
 let _itemsCacheAt = 0;
 const ITEMS_CACHE_TTL = 60_000;

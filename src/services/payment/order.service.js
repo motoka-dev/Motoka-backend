@@ -701,14 +701,14 @@ export async function getOrderStats() {
  * Look up an active order for the same logical purchase created in the recent past.
  *
  * Used as a double-credit guard before fulfilment. The hazard:
- *   1. User clicks Pay → txn1 (Monicredit VA1, status=pending)
+ *   1. User clicks Pay → txn1 (Monipay VA1, status=pending)
  *   2. User clicks Pay again → txn1 → abandoned, txn2 (VA2, status=pending)
  *   3. User pays VA1 *and* VA2. Both webhooks fire. Without this guard, we
  *      create two renewal_orders and extend the car twice for one purchase.
  *
  * A 30-minute window is short enough to never collide with a legitimate
  * consecutive renewal but wide enough to catch any realistic double-pay
- * (Monicredit virtual accounts typically settle within minutes of transfer).
+ * (Monipay virtual accounts typically settle within minutes of transfer).
  *
  * Driver-license orders carry no `car_id`; for those, pass userId + paymentType
  * so we can scope the guard to one application at a time.

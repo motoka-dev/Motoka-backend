@@ -94,7 +94,7 @@ export function getUserFriendlyMessage(error) {
   }
   
   if (error instanceof Error) {
-    if (error.name === 'MonicreditError' || error.name === 'PaystackError') {
+    if (error.name === 'MonipayError' || error.name === 'PaystackError') {
       // For validation/config errors, surface a useful message
       if (error.code === 'VALIDATION_ERROR' || error.code === 'MISSING_PHONE') {
         return error.message || 'Invalid payment details. Please check your information.';

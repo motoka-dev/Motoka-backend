@@ -5,7 +5,7 @@
  *  1. Validate input and compute pricing (never trust client totals)
  *  2. Upsert a guest_customer record
  *  3. Create a guest_renewal_order in status "pending_payment"
- *  4. Call the selected payment gateway (MoniCredit or Paystack) directly,
+ *  4. Call the selected payment gateway (Monipay or Paystack) directly,
  *     bypassing the authenticated adapters that require a user profile from DB
  *  5. Expose helpers for status polling, receipt retrieval, and webhook updates
  */
@@ -16,8 +16,7 @@ import { logError, logInfo, logDebug } from '../../utils/logger.js';
 import { getRenewalItems, validateRenewalItemsSelection } from '../payment/renewalItems.service.js';
 import { resolveStateAndLGA } from '../location.service.js';
 import { generatePaymentReference } from '../../utils/paymentHelpers.js';
-import { initializeTransaction as monicreditInit, verifyTransaction as monicreditVerify, MonicreditError } from '../payment/monicredit/monicredit.service.js';
-import { MonicreditNormalizer } from '../payment/monicredit/monicredit.normalizer.js';
+import { initializeTransaction as monipayInit, verifyTransaction as monipayVerify, MonipayError } from '../payment/monipay/monipay.service.js';
 import { initializeTransaction as paystackInit, verifyTransaction as paystackVerify, PaystackError } from '../payment/paystack.service.js';
 import { PAYMENT_GATEWAY } from '../../constants/payment.constants.js';
 import { sendGuestPaymentConfirmationEmail } from '../email/paymentEmail.service.js';
@@ -53,7 +52,7 @@ function splitName(fullName = '') {
  * @param {string} params.deliveryDetails.state  - State code e.g. "LA"
  * @param {string} params.deliveryDetails.lga    - LGA name
  * @param {string} params.deliveryDetails.contact
- * @param {string} params.paymentGateway  - "monicredit" | "paystack"
+ * @param {string} params.paymentGateway  - "monipay" | "paystack"
  * @param {string} params.frontendBaseUrl - Used to build callback URL
  * @returns {Promise<Object>} { orderId, paymentReference, paymentUrl, expiresAt, gateway }
  */
@@ -66,7 +65,7 @@ export async function initiateGuestRenewal({
   selectedItems,
   wantsDelivery,
   deliveryDetails,
-  paymentGateway = PAYMENT_GATEWAY.MONICREDIT,
+  paymentGateway = PAYMENT_GATEWAY.MONIPAY,
   frontendBaseUrl,
   renewalState = null
 }) {
@@ -188,17 +187,15 @@ export async function initiateGuestRenewal({
       deliveryDetails: resolvedDelivery
     });
   } else {
-    gatewayResult = await _initMonicredit({
+    gatewayResult = await _initMonipay({
       email,
-      firstName,
-      lastName,
-      phone,
+      amount: totalAmount,
       reference: paymentReference,
+      callbackUrl,
+      name,
+      plateNumber,
       selectedItems,
-      renewalAmount,
-      deliveryFee,
-      resolvedDelivery,
-      plateNumber
+      deliveryDetails: resolvedDelivery
     });
   }
 
@@ -220,13 +217,7 @@ export async function initiateGuestRenewal({
     expiresAt: order.expires_at,
     gateway: paymentGateway,
     totalAmount: totalAmount / 100,
-    ...(paymentGateway === PAYMENT_GATEWAY.MONICREDIT ? {
-      accountNumber: gatewayResult.account_number,
-      bankName: gatewayResult.bank_name,
-      accountName: gatewayResult.account_name,
-    } : {
-      accessCode: gatewayResult.access_code
-    })
+    accessCode: gatewayResult.access_code
   };
 }
 
@@ -248,63 +239,19 @@ async function _initPaystack({ email, amount, reference, callbackUrl, name, plat
   return paystackInit({ email, amount, reference, callback_url: callbackUrl, metadata });
 }
 
-async function _initMonicredit({ email, firstName, lastName, phone, reference, selectedItems, renewalAmount, deliveryFee, resolvedDelivery, plateNumber }) {
-  const allItems = await getRenewalItems();
-  const itemMap = new Map(allItems.map(item => [item.id, item]));
-
-  // MoniCredit rejects any line item with unit_cost < 50 Naira.
-  // Zero-price items (e.g. "Keeping Digital Copy") are excluded from the
-  // payment request; they are still stored on the order for record-keeping.
-  const lineItems = selectedItems
-    .map(id => {
-      const item = itemMap.get(id);
-      return {
-        item: item?.name || id,
-        unit_cost: (item?.price || 0) / 100,
-        quantity: 1
-      };
-    })
-    .filter(li => li.unit_cost > 0);
-
-  if (resolvedDelivery && deliveryFee > 0) {
-    lineItems.push({
-      item: 'Delivery Fee',
-      unit_cost: deliveryFee / 100,
-      quantity: 1
-    });
-  }
-
-  const totalNaira = lineItems.reduce((sum, i) => sum + i.unit_cost, 0);
-
-  const normalizedPhone = phone.startsWith('0') ? `+234${phone.slice(1)}` : phone;
-
-  const customer = {
-    email,
-    first_name: firstName,
-    last_name: lastName,
-    phone: normalizedPhone
-  };
-
-  const metaData = {
+async function _initMonipay({ email, amount, reference, callbackUrl, name, plateNumber, selectedItems, deliveryDetails }) {
+  // Monipay's own spec models its request on Paystack's (email + amount in
+  // kobo + reference + metadata) rather than Monicredit's old itemized-line-items
+  // shape, so this mirrors _initPaystack rather than the previous Monicredit helper.
+  const metadata = {
     is_guest: true,
-    plate_number: plateNumber,
-    ...(resolvedDelivery ? {
-      delivery_address: resolvedDelivery.address,
-      delivery_state: resolvedDelivery.state,
-      delivery_lga: resolvedDelivery.lga,
-      delivery_contact: resolvedDelivery.contact
-    } : {})
+    guest_name: name,
+    guest_plate: plateNumber,
+    selected_items: selectedItems,
+    delivery_details: deliveryDetails
   };
 
-  const rawResponse = await monicreditInit({
-    order_id: reference,
-    customer,
-    items: lineItems,
-    total_amount: totalNaira,
-    meta_data: metaData
-  });
-
-  return MonicreditNormalizer.normalizeInitResponse(rawResponse);
+  return monipayInit({ email, amount, reference, callback_url: callbackUrl, metadata });
 }
 
 // ─── Status polling ────────────────────────────────────────────────────────────
@@ -546,10 +493,10 @@ export async function verifyGuestPayment(orderId, reference) {
     return { status: 'pending_payment' };
   }
 
-  if (order.payment_gateway === PAYMENT_GATEWAY.MONICREDIT) {
+  if (order.payment_gateway === PAYMENT_GATEWAY.MONIPAY) {
     let verifyResult;
     try {
-      verifyResult = await monicreditVerify(ref);
+      verifyResult = await monipayVerify(ref);
     } catch (err) {
       logError('[GuestRenewal] MoniCredit verify call failed', { ref, err: err.message });
       return { status: 'pending_payment' };

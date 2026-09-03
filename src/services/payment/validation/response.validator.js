@@ -80,7 +80,7 @@ export function validateVerifyResponse(response) {
  * Validate webhook payload
  * 
  * @param {Object} payload - Webhook payload
- * @param {string} gateway - Gateway name ('paystack' or 'monicredit')
+ * @param {string} gateway - Gateway name ('paystack' or 'monipay')
  * @returns {boolean} True if valid
  * @throws {ValidationError} If validation fails
  */
@@ -89,19 +89,13 @@ export function validateWebhookPayload(payload, gateway) {
     throw new ValidationError('Webhook payload must be an object', 'payload', payload);
   }
   
-  if (gateway === 'paystack') {
+  if (gateway === 'paystack' || gateway === 'monipay') {
     if (!payload.event || typeof payload.event !== 'string') {
-      throw new ValidationError('Paystack webhook must have an event', 'event', payload.event);
+      throw new ValidationError(`${gateway} webhook must have an event`, 'event', payload.event);
     }
-    
+
     if (!payload.data || typeof payload.data !== 'object') {
-      throw new ValidationError('Paystack webhook must have data', 'data', payload.data);
-    }
-  } else if (gateway === 'monicredit') {
-    // Monicredit webhooks may have varying structures
-    const hasOrderId = payload.order_id || payload.data?.order_id || payload.transid;
-    if (!hasOrderId) {
-      throw new ValidationError('Monicredit webhook must have order_id or transid', 'order_id', payload.order_id);
+      throw new ValidationError(`${gateway} webhook must have data`, 'data', payload.data);
     }
   }
   

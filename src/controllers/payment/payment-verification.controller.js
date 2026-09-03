@@ -8,7 +8,7 @@ import { GatewayError } from '../../services/payment/gateway/gateway.interface.j
 import {
   getTransactionByReference,
   getTransactionByPaystackReference,
-  getTransactionByMonicreditOrderId,
+  getTransactionByMonipayReference,
   getTransactionById,
   updateTransactionStatus,
   markTransactionAbandoned,
@@ -16,7 +16,7 @@ import {
   TransactionError,
   createTransaction,
   updateTransactionWithPaystackInit,
-  updateTransactionWithMonicreditInit
+  updateTransactionWithMonipayInit
 } from '../../services/payment/transaction.service.js';
 import {
   getOrderById,
@@ -37,7 +37,7 @@ import {
   SUCCESS_MESSAGES
 } from '../../constants/payment.constants.js';
 import { PaystackError } from '../../services/payment/paystack.service.js';
-import { MonicreditError } from '../../services/payment/monicredit/index.js';
+import { MonipayError } from '../../services/payment/monipay/index.js';
 import { PaymentSuccessService } from '../../services/payment/payment-success.service.js';
 import { getSupabaseAdmin } from '../../config/supabase.js';
 import { logPaymentAudit } from '../../services/payment/audit.service.js';
@@ -52,10 +52,10 @@ export const verifyPayment = async (req, res) => {
       return paymentResponse.error(res, 'Payment reference is required', HTTP_STATUS.BAD_REQUEST);
     }
     
-    // Resolution order: internal ref → Paystack ref → Monicredit order ID
+    // Resolution order: internal ref → Paystack ref → Monipay reference
     let transaction = await getTransactionByReference(reference);
     if (!transaction) transaction = await getTransactionByPaystackReference(reference);
-    if (!transaction) transaction = await getTransactionByMonicreditOrderId(reference);
+    if (!transaction) transaction = await getTransactionByMonipayReference(reference);
     
     if (!transaction) {
       logError('Transaction not found for verification', { reference, userId });
@@ -66,7 +66,7 @@ export const verifyPayment = async (req, res) => {
       return paymentResponse.forbidden(res, ERROR_MESSAGES.UNAUTHORIZED);
     }
     
-    const paymentGateway = transaction.payment_gateway || PAYMENT_GATEWAY.MONICREDIT;
+    const paymentGateway = transaction.payment_gateway || PAYMENT_GATEWAY.MONIPAY;
     
     let metaData = {};
     try {
@@ -94,8 +94,8 @@ export const verifyPayment = async (req, res) => {
         }
       }
       
-      // Monicredit returns "APPROVED"; Paystack returns "success"
-      const statusForResponse = paymentGateway === PAYMENT_GATEWAY.MONICREDIT ? 'APPROVED' : 'success';
+      // Monipay may return "APPROVED" or "success" per its own spec; Paystack always returns "success"
+      const statusForResponse = paymentGateway === PAYMENT_GATEWAY.MONIPAY ? 'APPROVED' : 'success';
       
       return paymentResponse.success(res, {
         status: statusForResponse,
@@ -112,8 +112,8 @@ export const verifyPayment = async (req, res) => {
     const gateway = GatewayFactory.getGateway(paymentGateway);
     
     let verifyTransactionId = transaction.reference;
-    if (paymentGateway === PAYMENT_GATEWAY.MONICREDIT) {
-      verifyTransactionId = transaction.monicredit_order_id || transaction.monicredit_transaction_id || transaction.reference;
+    if (paymentGateway === PAYMENT_GATEWAY.MONIPAY) {
+      verifyTransactionId = transaction.monipay_reference || transaction.reference;
     } else if (paymentGateway === PAYMENT_GATEWAY.PAYSTACK) {
       verifyTransactionId = transaction.paystack_reference || transaction.reference;
     }
@@ -138,7 +138,7 @@ export const verifyPayment = async (req, res) => {
       
       paymentMetrics.trackFailure({ gateway: paymentGateway, amount: transaction.amount, errorType });
       
-      if (verifyError instanceof PaystackError || verifyError instanceof MonicreditError) {
+      if (verifyError instanceof PaystackError || verifyError instanceof MonipayError) {
         return paymentResponse.error(res, verifyError.message, verifyError.statusCode);
       }
       return paymentResponse.error(res, ERROR_MESSAGES.PAYMENT_VERIFY_FAILED, HTTP_STATUS.SERVER_ERROR);
@@ -245,8 +245,8 @@ export const verifyPayment = async (req, res) => {
           carSlug = carData?.slug;
         }
         
-        // Monicredit returns "APPROVED"; Paystack returns "success"
-        const statusForResponse = paymentGateway === PAYMENT_GATEWAY.MONICREDIT ? 'APPROVED' : 'success';
+        // Monipay may return "APPROVED" or "success" per its own spec; Paystack always returns "success"
+        const statusForResponse = paymentGateway === PAYMENT_GATEWAY.MONIPAY ? 'APPROVED' : 'success';
 
         await logPaymentAudit({
           eventType: 'verify',
@@ -294,7 +294,7 @@ export const verifyPayment = async (req, res) => {
             .eq('status', 'pending')
             .single();
           return paymentResponse.success(res, {
-            status: paymentGateway === PAYMENT_GATEWAY.MONICREDIT ? 'APPROVED' : 'success',
+            status: paymentGateway === PAYMENT_GATEWAY.MONIPAY ? 'APPROVED' : 'success',
             message: 'Payment verified. Your car already has a renewal in progress.',
             reference: transaction.reference,
             transaction_id: transaction.id,
@@ -335,7 +335,7 @@ export const verifyPayment = async (req, res) => {
       carSlug = carData?.slug;
     }
     
-    const statusForResponse = paymentGateway === PAYMENT_GATEWAY.MONICREDIT ? 'APPROVED' : 'success';
+    const statusForResponse = paymentGateway === PAYMENT_GATEWAY.MONIPAY ? 'APPROVED' : 'success';
     
     return paymentResponse.success(res, {
       status: statusForResponse,
@@ -354,7 +354,7 @@ export const verifyPayment = async (req, res) => {
     
     const isProduction = process.env.NODE_ENV === 'production';
     
-    if (error instanceof PaystackError || error instanceof MonicreditError) {
+    if (error instanceof PaystackError || error instanceof MonipayError) {
       return paymentResponse.error(res, isProduction ? getUserFriendlyMessage(error) : error.message, error.statusCode);
     }
     if (error instanceof AmountValidationError) {
@@ -479,7 +479,7 @@ export const cancelPayment = async (req, res) => {
     // sends one of three strings; anything else falls back to user_abandoned.
     const canonicalReason =
       rawReason?.startsWith('User switched payment method')              ? 'duplicate_init' :
-      rawReason?.startsWith('Monicredit init failed, user switched')     ? 'duplicate_init' :
+      rawReason?.startsWith('Monipay init failed, user switched')     ? 'duplicate_init' :
       'user_abandoned';
 
     await markTransactionAbandoned(reference, canonicalReason);
@@ -539,7 +539,7 @@ export const retryPayment = async (req, res) => {
       carId: originalTransaction.car_id,
       amount: originalTransaction.amount,
       paymentType: originalTransaction.payment_type,
-      paymentGateway: originalTransaction.payment_gateway || PAYMENT_GATEWAY.MONICREDIT,
+      paymentGateway: originalTransaction.payment_gateway || PAYMENT_GATEWAY.MONIPAY,
       metadata: {
         ...metaData,
         retry_of: reference,
@@ -555,7 +555,7 @@ export const retryPayment = async (req, res) => {
       return paymentResponse.error(res, 'User email not found', HTTP_STATUS.BAD_REQUEST);
     }
     
-    const retryGateway = originalTransaction.payment_gateway || PAYMENT_GATEWAY.MONICREDIT;
+    const retryGateway = originalTransaction.payment_gateway || PAYMENT_GATEWAY.MONIPAY;
     const gateway = GatewayFactory.getGateway(retryGateway);
     
     const { data: car } = await supabaseAdmin
@@ -579,8 +579,8 @@ export const retryPayment = async (req, res) => {
       hasDeliveryDetails: !!metaData?.delivery_details
     });
     
-    if (retryGateway === PAYMENT_GATEWAY.MONICREDIT) {
-      await updateTransactionWithMonicreditInit(newTransaction.reference, gatewayResult);
+    if (retryGateway === PAYMENT_GATEWAY.MONIPAY) {
+      await updateTransactionWithMonipayInit(newTransaction.reference, gatewayResult);
     } else {
       await updateTransactionWithPaystackInit(newTransaction.reference, gatewayResult);
     }
@@ -593,15 +593,9 @@ export const retryPayment = async (req, res) => {
       gateway: retryGateway
     };
     
-    if (retryGateway === PAYMENT_GATEWAY.PAYSTACK) {
-      responseData.authorization_url = gatewayResult.authorization_url;
-      responseData.access_code = gatewayResult.access_code;
-    } else if (retryGateway === PAYMENT_GATEWAY.MONICREDIT) {
-      responseData.order_id = gatewayResult.order_id;
-      responseData.account_number = gatewayResult.account_number;
-      responseData.bank_name = gatewayResult.bank_name;
-      responseData.account_name = gatewayResult.account_name;
-    }
+    // Both gateways return the same normalized shape (authorization_url + access_code).
+    responseData.authorization_url = gatewayResult.authorization_url;
+    responseData.access_code = gatewayResult.access_code;
     
     return paymentResponse.created(res, responseData, 'Payment retry initialized successfully');
     

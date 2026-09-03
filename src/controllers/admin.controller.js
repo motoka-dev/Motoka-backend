@@ -1408,7 +1408,7 @@ export const listTransactions = async (req, res) => {
       : status === 'abandoned' ? 'abandoned'
       : null;
 
-    const dbGateway = (gateway === 'paystack' || gateway === 'monicredit') ? gateway : null;
+    const dbGateway = (gateway === 'paystack' || gateway === 'monipay') ? gateway : null;
 
     // Hide rows tagged as duplicate_init by default — they're noise from users
     // re-initialising payment (gateway switches, rapid retries). Pass
@@ -1462,7 +1462,7 @@ export const listTransactions = async (req, res) => {
       headCount(q => q.eq('status', 'failed')),
       headCount(q => q.eq('status', 'abandoned')),
       headCount(q => q.eq('payment_gateway', 'paystack')),
-      headCount(q => q.eq('payment_gateway', 'monicredit')),
+      headCount(q => q.eq('payment_gateway', 'monipay')),
       sumQuery(q => q.eq('status', 'successful')),
       sumQuery(q => q.eq('status', 'pending')),
     ]);
@@ -1486,7 +1486,7 @@ export const listTransactions = async (req, res) => {
       { count: cntFailed },
       { count: cntAbandoned },
       { count: cntPaystack },
-      { count: cntMonicredit },
+      { count: cntMonipay },
       { data: successfulAmounts },
       { data: pendingAmounts },
     ] = await summaryPromise;
@@ -1511,7 +1511,7 @@ export const listTransactions = async (req, res) => {
       },
       by_gateway: {
         paystack: cntPaystack || 0,
-        monicredit: cntMonicredit || 0,
+        monipay: cntMonipay || 0,
       },
       // Back-compat: old AdminPayments.jsx still reads these field names. Keep
       // returning them so a stale frontend cache doesn't blank the cards.
@@ -1527,7 +1527,7 @@ export const listTransactions = async (req, res) => {
       return {
         id: t.id,
         transaction_id: t.reference,
-        gateway_reference: t.paystack_reference || t.monicredit_order_id || t.reference,
+        gateway_reference: t.paystack_reference || t.monipay_reference || t.reference,
         payment_gateway: t.payment_gateway || 'paystack',
         amount: koboToNaira(t.amount),
         status: t.status,
@@ -1643,7 +1643,7 @@ export const getTransactionDetails = async (req, res) => {
       data: {
         id: tx.id,
         reference: tx.reference,
-        gateway_reference: tx.paystack_reference || tx.monicredit_order_id || tx.reference,
+        gateway_reference: tx.paystack_reference || tx.monipay_reference || tx.reference,
         payment_gateway: tx.payment_gateway || 'paystack',
         amount: koboToNaira(tx.amount),
         status: tx.status,
