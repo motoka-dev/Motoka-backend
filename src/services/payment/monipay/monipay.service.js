@@ -22,14 +22,16 @@ function getSecretKey() {
   return key;
 }
 
-// The spec calls out that initialize accepts either the public or private key,
-// but every call here originates server-side, so the secret key is used
-// consistently — same posture as the Paystack service.
-async function monipayRequest(endpoint, options = {}) {
-  const secretKey = getSecretKey();
+// Confirmed against the real API (not just the spec, which said "public or
+// private key" for initialize and turned out to be wrong): initialize
+// rejects the private key outright ("Use public key for this endpoint. Do
+// not use private key.") and requires the public key; verify requires the
+// private/secret key. `keyType` lets each call site pick correctly.
+async function monipayRequest(endpoint, options = {}, keyType = 'secret') {
+  const key = keyType === 'public' ? getPublicKey() : getSecretKey();
   const url = `${MONIPAY_BASE_URL}${endpoint}`;
   const headers = {
-    Authorization: `Bearer ${secretKey}`,
+    Authorization: `Bearer ${key}`,
     'Content-Type': 'application/json',
     ...options.headers,
   };
@@ -74,7 +76,7 @@ export async function initializeTransaction({ email, amount, reference, callback
   const response = await monipayRequest(MONIPAY_ENDPOINTS.INITIALIZE, {
     method: 'POST',
     body: JSON.stringify(payload),
-  });
+  }, 'public');
 
   // Field names per spec may or may not nest under `data` — accept both so a
   // minor response-shape difference doesn't silently drop the auth URL.
