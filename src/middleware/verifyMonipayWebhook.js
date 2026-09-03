@@ -15,27 +15,29 @@ function timingSafeHexCompare(a, b) {
 
 // Set SKIP_WEBHOOK_VERIFY=true in .env for local testing only.
 // Never set this in staging or production — it disables all signature checks.
-export const verifyMonicreditWebhook = (req, res, next) => {
+export const verifyMonipayWebhook = (req, res, next) => {
   try {
-    const signature = req.headers['x-monicredit-signature'] || req.headers['x-signature'];
-    const webhookSecret = process.env.MONICREDIT_WEBHOOK_SECRET;
+    const signature = req.headers['x-monipay-signature'];
+    // Spec: sign with the secret/private key, or a separate dashboard webhook
+    // secret if Monipay issues one — MONIPAY_WEBHOOK_SECRET wins if set.
+    const webhookSecret = process.env.MONIPAY_WEBHOOK_SECRET || process.env.MONIPAY_SECRET_KEY;
     const skipVerify = process.env.SKIP_WEBHOOK_VERIFY === 'true';
 
-    logInfo('[Monicredit Webhook] Received', { hasSignature: !!signature, hasSecret: !!webhookSecret });
+    logInfo('[Monipay Webhook] Received', { hasSignature: !!signature, hasSecret: !!webhookSecret });
 
     if (!webhookSecret) {
-      logError('MONICREDIT_WEBHOOK_SECRET not configured');
+      logError('MONIPAY_SECRET_KEY / MONIPAY_WEBHOOK_SECRET not configured');
       if (skipVerify) {
-        logWarn('[Monicredit Webhook] SKIP_WEBHOOK_VERIFY=true — bypassing (local only)');
+        logWarn('[Monipay Webhook] SKIP_WEBHOOK_VERIFY=true — bypassing (local only)');
         return next();
       }
       return res.status(500).json({ status: false, message: 'Webhook verification configuration error' });
     }
 
     if (!signature) {
-      logWarn('[Monicredit Webhook] Missing signature header');
+      logWarn('[Monipay Webhook] Missing x-monipay-signature header');
       if (skipVerify) {
-        logWarn('[Monicredit Webhook] SKIP_WEBHOOK_VERIFY=true — bypassing (local only)');
+        logWarn('[Monipay Webhook] SKIP_WEBHOOK_VERIFY=true — bypassing (local only)');
         return next();
       }
       return res.status(401).json({ status: false, message: 'Missing signature header' });
@@ -43,43 +45,34 @@ export const verifyMonicreditWebhook = (req, res, next) => {
 
     const rawBody = Buffer.isBuffer(req.body) ? req.body : req.rawBody;
     if (!rawBody) {
-      logWarn('[Monicredit Webhook] Missing raw body for signature verification');
+      logWarn('[Monipay Webhook] Missing raw body for signature verification');
       return res.status(400).json({ status: false, message: 'Invalid webhook payload' });
     }
 
     const payload = Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : rawBody;
-
-    const expectedSHA256 = crypto.createHmac('sha256', webhookSecret).update(payload).digest('hex');
-    const expectedSHA512 = crypto.createHmac('sha512', webhookSecret).update(payload).digest('hex');
-
-    // Strip optional algorithm prefix (sha256= or sha512=)
-    const bare = signature.replace(/^sha(256|512)=/i, '');
-
-    const isValid =
-      timingSafeHexCompare(bare, expectedSHA256) ||
-      timingSafeHexCompare(bare, expectedSHA512);
+    const expected = crypto.createHmac('sha512', webhookSecret).update(payload).digest('hex');
+    const isValid = timingSafeHexCompare(signature, expected);
 
     if (!isValid) {
-      logError('Monicredit webhook — invalid signature', { signatureLength: signature.length });
+      logError('Monipay webhook — invalid signature', { signatureLength: signature.length });
       if (skipVerify) {
-        logWarn('[Monicredit Webhook] SKIP_WEBHOOK_VERIFY=true — bypassing (local only)');
+        logWarn('[Monipay Webhook] SKIP_WEBHOOK_VERIFY=true — bypassing (local only)');
         return next();
       }
       return res.status(401).json({ status: false, message: 'Invalid signature' });
     }
 
-    logInfo('[Monicredit Webhook] Signature verified');
+    logInfo('[Monipay Webhook] Signature verified');
     next();
-
   } catch (error) {
-    logError('Monicredit webhook verification error', { message: error.message });
+    logError('Monipay webhook verification error', { message: error.message });
     const skipVerify = process.env.SKIP_WEBHOOK_VERIFY === 'true';
     if (skipVerify) {
-      logWarn('[Monicredit Webhook] SKIP_WEBHOOK_VERIFY=true — bypassing error (local only)');
+      logWarn('[Monipay Webhook] SKIP_WEBHOOK_VERIFY=true — bypassing error (local only)');
       return next();
     }
     return res.status(500).json({ status: false, message: 'Signature verification failed' });
   }
 };
 
-export default verifyMonicreditWebhook;
+export default verifyMonipayWebhook;

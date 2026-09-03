@@ -38,7 +38,7 @@ function sanitizeString(value, maxLength) {
   }
   
   // Trim whitespace only — do NOT HTML-escape. This data goes to a payment
-  // API (Monicredit), not into HTML. validator.escape() would corrupt names
+  // API (Monipay), not into HTML. validator.escape() would corrupt names
   // like "O'Brien" into "O&#x27;Brien" and cause API 400 rejections.
   let sanitized = validator.trim(value);
   

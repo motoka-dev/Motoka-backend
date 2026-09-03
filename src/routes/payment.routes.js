@@ -2,7 +2,7 @@ import express, { Router } from 'express';
 import { authenticate } from '../middleware/authenticate.js';
 import { checkEmailVerified } from '../middleware/checkEmailVerified.js';
 import { verifyPaystackWebhook } from '../middleware/verifyPaystackWebhook.js';
-import { verifyMonicreditWebhook } from '../middleware/verifyMonicreditWebhook.js';
+import { verifyMonipayWebhook } from '../middleware/verifyMonipayWebhook.js';
 import { paymentLimiter, webhookLimiter } from '../middleware/rateLimiter.js';
 import {
   initializePayment,
@@ -30,7 +30,7 @@ import {
 
 import {
   handlePaystackWebhook,
-  handleMonicreditWebhook
+  handleMonipayWebhook
 } from '../controllers/payment/webhook.controller.js';
 
 import {
@@ -94,10 +94,10 @@ router.post(
 );
 
 router.post(
-  '/webhooks/monicredit',
+  '/webhooks/monipay',
   webhookLimiter,
   express.raw({ type: 'application/json', limit: '2mb' }),
-  verifyMonicreditWebhook,
+  verifyMonipayWebhook,
   (req, res, next) => {
     try {
       const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : '';
@@ -110,7 +110,7 @@ router.post(
       });
     }
   },
-  handleMonicreditWebhook
+  handleMonipayWebhook
 );
 
 router.get('/payments/config', authenticate, getPaymentConfig);

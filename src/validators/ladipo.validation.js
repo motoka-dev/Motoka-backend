@@ -57,10 +57,10 @@ export const ladipoCreateOrderBodySchema = z.object({
 });
 
 export const ladipoPayOrderBodySchema = z.object({
-  payment_gateway: z.enum(['paystack', 'monicredit']).optional().default('paystack'),
+  payment_gateway: z.enum(['paystack', 'monipay']).optional().default('paystack'),
 });
 
-/** Paystack reference or Monicredit / Ladipo gateway reference string */
+/** Paystack reference or Monipay / Ladipo gateway reference string */
 export const ladipoVerifyPaymentBodySchema = z.object({
   reference: z.string().trim().min(8).max(256),
 });

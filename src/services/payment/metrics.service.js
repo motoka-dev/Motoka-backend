@@ -32,7 +32,7 @@ class PaymentMetricsService {
           successful: 0,
           failed: 0
         },
-        monicredit: {
+        monipay: {
           total: 0,
           successful: 0,
           failed: 0
@@ -270,7 +270,7 @@ class PaymentMetricsService {
       calculated: {
         successRate: this.getSuccessRate(),
         paystackSuccessRate: this.getGatewaySuccessRate('paystack'),
-        monicreditSuccessRate: this.getGatewaySuccessRate('monicredit'),
+        monipaySuccessRate: this.getGatewaySuccessRate('monipay'),
         webhookSuccessRate: this.getWebhookSuccessRate(),
         averageInitializationTime: this.getAverageProcessingTime('initialization'),
         averageVerificationTime: this.getAverageProcessingTime('verification'),

@@ -146,7 +146,7 @@ export async function adminAdjustWallet({ userId, direction, amountKobo, adminId
 }
 
 // Admin: reconciliation — verify the wallet ledger is internally consistent and
-// that every funding credit maps to a real Paystack payment (and vice-versa).
+// that every funding credit maps to a real Monipay payment (and vice-versa).
 // Read-only. Uses only our own data (wallets, wallet_ledger, payment_transactions).
 // Note: fetches full tables — fine at current scale; move to SQL aggregation if
 // the ledger grows very large.
@@ -255,8 +255,9 @@ export async function payWithWallet(params) {
 }
 
 /**
- * Shared success handler for a Paystack wallet-funding charge. Called from both
- * the webhook and the verify path. Marks the transaction successful and credits
+ * Shared success handler for a wallet-funding charge (Monipay by default,
+ * gateway-agnostic in practice). Called from both the webhook and the verify
+ * path. Marks the transaction successful and credits
  * the wallet with the amount the user chose to land in it (stored at init in
  * metadata.wallet_credit_kobo) — NOT the gross charge (which includes the fee).
  *
@@ -312,7 +313,7 @@ export async function handleWalletFundingSuccess(transaction, gatewayData, metad
       transactionId: transaction.id,
       reference: transaction.reference,
       userId: transaction.user_id,
-      paymentGateway: 'paystack',
+      paymentGateway: transaction.payment_gateway || 'monipay',
       amountKobo: creditKobo,
       statusAfter: PAYMENT_STATUS.SUCCESSFUL,
       metadata: { wallet_credit_kobo: creditKobo, balance_after: result.balanceAfter }

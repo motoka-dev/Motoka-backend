@@ -107,6 +107,9 @@ function formatOrder(order, profile, userEmail, stateName, lgaName) {
     processing_started_at: order.processing_started_at,
     completed_at: order.completed_at,
     cancelled_at: order.cancelled_at,
+    viewed_at: order.viewed_at || null,
+    viewed_by: order.viewed_by || null,
+    is_new: order.status === 'pending' && !order.viewed_at,
     created_at: order.created_at,
     updated_at: order.updated_at,
     user: profile ? {
@@ -844,19 +847,42 @@ export const getDashboardStats = async (req, res) => {
   try {
     const supabaseAdmin = getSupabaseAdmin();
 
+    // new_orders uses viewed_at which may not exist until migration 085 is applied — tolerate missing column
+    const newOrdersPromise = supabaseAdmin
+      .from('renewal_orders')
+      .select('id', { count: 'exact', head: true })
+      .eq('status', 'pending')
+      .is('viewed_at', null)
+      .then(r => r)
+      .catch(() => ({ count: null, error: { message: 'viewed_at missing' } }));
+
     const [
       { count: totalOrders },
       { count: totalCars },
       { count: totalUsers },
       { data: amountData },
+      { count: pendingOrders },
+      { count: processingOrders },
+      { count: completedOrders },
+      { count: cancelledOrders },
+      newOrdersResult,
+      { data: pendingAmountData },
     ] = await Promise.all([
       supabaseAdmin.from('renewal_orders').select('id', { count: 'exact', head: true }),
       supabaseAdmin.from('cars').select('id', { count: 'exact', head: true }).is('deleted_at', null),
       supabaseAdmin.from('profiles').select('id', { count: 'exact', head: true }).is('deleted_at', null).eq('is_admin', false),
       supabaseAdmin.from('payment_transactions').select('amount').eq('status', 'successful'),
+      supabaseAdmin.from('renewal_orders').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
+      supabaseAdmin.from('renewal_orders').select('id', { count: 'exact', head: true }).eq('status', 'processing'),
+      supabaseAdmin.from('renewal_orders').select('id', { count: 'exact', head: true }).eq('status', 'completed'),
+      supabaseAdmin.from('renewal_orders').select('id', { count: 'exact', head: true }).eq('status', 'cancelled'),
+      newOrdersPromise,
+      supabaseAdmin.from('renewal_orders').select('amount_paid').eq('status', 'pending'),
     ]);
+    const newOrders = newOrdersResult?.count ?? pendingOrders ?? 0;
 
     const totalAmountKobo = (amountData || []).reduce((sum, t) => sum + parseFloat(t.amount || 0), 0);
+    const pendingAmountKobo = (pendingAmountData || []).reduce((sum, o) => sum + parseFloat(o.amount_paid || 0), 0);
 
     return res.status(200).json({
       status: true,
@@ -864,6 +890,12 @@ export const getDashboardStats = async (req, res) => {
       data: {
         total_amount: koboToNaira(totalAmountKobo),
         total_orders: totalOrders || 0,
+        pending_orders: pendingOrders || 0,
+        processing_orders: processingOrders || 0,
+        completed_orders: completedOrders || 0,
+        cancelled_orders: cancelledOrders || 0,
+        new_orders: newOrders || 0,
+        pending_amount: koboToNaira(pendingAmountKobo),
         total_agents: 0,
         total_cars: totalCars || 0,
         total_users: totalUsers || 0,
@@ -883,9 +915,9 @@ export const getRecentOrders = async (req, res) => {
     const { data: orders, error } = await supabaseAdmin
       .from('renewal_orders')
       .select(`
-        id, order_number, order_type, amount_paid, status, user_id, created_at,
+        id, order_number, order_type, amount_paid, status, user_id, created_at, viewed_at, viewed_by,
         cars:car_id ( id, slug, vehicle_make, vehicle_model, registration_no ),
-        payment_transactions:transaction_id ( id, reference, amount, status, paid_at, payment_gateway )
+        payment_transactions:transaction_id ( id, reference, amount, status, paid_at, payment_gateway, payment_type, metadata )
       `)
       .order('created_at', { ascending: false })
       .limit(5);
@@ -959,7 +991,7 @@ export const listOrders = async (req, res) => {
       .select(`
         id, order_number, order_type, amount_paid, status, user_id,
         delivery_address, delivery_state, delivery_lga, delivery_contact,
-        created_at, updated_at,
+        created_at, updated_at, viewed_at, viewed_by,
         cars:car_id ( id, slug, vehicle_make, vehicle_model, registration_no ),
         payment_transactions:transaction_id ( id, reference, amount, status, payment_gateway, payment_type, metadata )
       `, { count: 'exact' })
@@ -1065,10 +1097,55 @@ export const getOrderDetails = async (req, res) => {
       order.delivery_lga
     );
 
+    // Auto-mark as viewed if still new (pending + never viewed). Fire-and-forget so the GET stays fast.
+    if (order.status === 'pending' && !order.viewed_at) {
+      supabaseAdmin
+        .from('renewal_orders')
+        .update({ viewed_at: new Date().toISOString(), viewed_by: req.admin?.id || null })
+        .eq('id', order.id)
+        .then(({ error }) => {
+          if (error) logError('Auto-mark order viewed', error);
+        });
+      formatted.is_new = false;
+      formatted.viewed_at = new Date().toISOString();
+    }
+
     return res.status(200).json({ status: true, message: 'Order retrieved successfully', data: formatted });
   } catch (error) {
     logError('Get order details', error);
     return res.status(500).json({ status: false, message: 'Failed to retrieve order' });
+  }
+};
+
+export const markOrderViewed = async (req, res) => {
+  try {
+    const { orderNumber } = req.params;
+    const supabaseAdmin = getSupabaseAdmin();
+    const { data: order, error: fetchError } = await supabaseAdmin
+      .from('renewal_orders')
+      .select('id, viewed_at')
+      .eq('order_number', orderNumber)
+      .single();
+    if (fetchError || !order) {
+      return res.status(404).json({ status: false, message: 'Order not found' });
+    }
+    if (order.viewed_at) {
+      return res.status(200).json({ status: true, message: 'Already viewed', data: { viewed_at: order.viewed_at } });
+    }
+    const { data: updated, error: updateError } = await supabaseAdmin
+      .from('renewal_orders')
+      .update({ viewed_at: new Date().toISOString(), viewed_by: req.admin?.id || null })
+      .eq('id', order.id)
+      .select('viewed_at')
+      .single();
+    if (updateError) {
+      logError('Mark order viewed', updateError);
+      return response.serverError(res, 'Failed to mark order as viewed');
+    }
+    return response.success(res, updated, 'Order marked as viewed');
+  } catch (error) {
+    logError('Mark order viewed', error);
+    return response.serverError(res, 'Failed to mark order as viewed');
   }
 };
 
@@ -1331,7 +1408,7 @@ export const listTransactions = async (req, res) => {
       : status === 'abandoned' ? 'abandoned'
       : null;
 
-    const dbGateway = (gateway === 'paystack' || gateway === 'monicredit') ? gateway : null;
+    const dbGateway = (gateway === 'paystack' || gateway === 'monipay') ? gateway : null;
 
     // Hide rows tagged as duplicate_init by default — they're noise from users
     // re-initialising payment (gateway switches, rapid retries). Pass
@@ -1385,7 +1462,7 @@ export const listTransactions = async (req, res) => {
       headCount(q => q.eq('status', 'failed')),
       headCount(q => q.eq('status', 'abandoned')),
       headCount(q => q.eq('payment_gateway', 'paystack')),
-      headCount(q => q.eq('payment_gateway', 'monicredit')),
+      headCount(q => q.eq('payment_gateway', 'monipay')),
       sumQuery(q => q.eq('status', 'successful')),
       sumQuery(q => q.eq('status', 'pending')),
     ]);
@@ -1409,7 +1486,7 @@ export const listTransactions = async (req, res) => {
       { count: cntFailed },
       { count: cntAbandoned },
       { count: cntPaystack },
-      { count: cntMonicredit },
+      { count: cntMonipay },
       { data: successfulAmounts },
       { data: pendingAmounts },
     ] = await summaryPromise;
@@ -1434,7 +1511,7 @@ export const listTransactions = async (req, res) => {
       },
       by_gateway: {
         paystack: cntPaystack || 0,
-        monicredit: cntMonicredit || 0,
+        monipay: cntMonipay || 0,
       },
       // Back-compat: old AdminPayments.jsx still reads these field names. Keep
       // returning them so a stale frontend cache doesn't blank the cards.
@@ -1450,7 +1527,7 @@ export const listTransactions = async (req, res) => {
       return {
         id: t.id,
         transaction_id: t.reference,
-        gateway_reference: t.paystack_reference || t.monicredit_order_id || t.reference,
+        gateway_reference: t.paystack_reference || t.monipay_reference || t.reference,
         payment_gateway: t.payment_gateway || 'paystack',
         amount: koboToNaira(t.amount),
         status: t.status,
@@ -1566,7 +1643,7 @@ export const getTransactionDetails = async (req, res) => {
       data: {
         id: tx.id,
         reference: tx.reference,
-        gateway_reference: tx.paystack_reference || tx.monicredit_order_id || tx.reference,
+        gateway_reference: tx.paystack_reference || tx.monipay_reference || tx.reference,
         payment_gateway: tx.payment_gateway || 'paystack',
         amount: koboToNaira(tx.amount),
         status: tx.status,

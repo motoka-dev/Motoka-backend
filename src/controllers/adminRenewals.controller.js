@@ -50,6 +50,7 @@ export const listRenewals = async (req, res) => {
     const limit = Math.min(200, Math.max(1, parseInt(req.query.limit) || 25));
     const bucket = BUCKETS.some(b => b.key === req.query.bucket) ? req.query.bucket : 'expired';
     const search = req.query.search?.trim().toLowerCase() || null;
+    const monthFilter = /^\d{4}-\d{2}$/.test(req.query.month || '') ? req.query.month : null; // YYYY-MM
 
     const now = new Date();
     const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
@@ -70,20 +71,41 @@ export const listRenewals = async (req, res) => {
 
     const counts = Object.fromEntries(BUCKETS.map(b => [b.key, 0]));
     const inBucket = [];
+    // Calendar-month tally for the drill-down tiles (all expiry dates, not just 0-90d window)
+    const monthCounts = {};
 
     for (const car of cars || []) {
       const daysLeft = daysUntil(car.expiry_date, today);
       if (daysLeft === null) continue;
 
+      // Monthly tally — includes overdue + far-future so the "Pick a month" tiles are never blank
+      const d = new Date(car.expiry_date);
+      const mKey = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+      monthCounts[mKey] = (monthCounts[mKey] || 0) + 1;
+
       const key = bucketFor(daysLeft);
-      if (!key) continue; // beyond 90 days — not a call target
+      if (!key) continue; // beyond 90 days — not a call target for urgency buckets
 
       counts[key] += 1;
-      if (key === bucket) inBucket.push({ ...car, daysLeft });
+      // If a calendar month is selected, ignore bucket and show that month instead
+      if (monthFilter) {
+        if (mKey === monthFilter) inBucket.push({ ...car, daysLeft });
+      } else {
+        if (key === bucket) inBucket.push({ ...car, daysLeft });
+      }
     }
 
     // Most urgent first: for expired that means longest-overdue first.
     inBucket.sort((a, b) => a.daysLeft - b.daysLeft);
+
+    // Build sorted monthly breakdown for the frontend picker
+    const monthlyBreakdown = Object.entries(monthCounts)
+      .map(([month, count]) => {
+        const [y, m] = month.split('-').map(Number);
+        const label = new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' });
+        return { month, label, count };
+      })
+      .sort((a, b) => a.month.localeCompare(b.month));
 
     // Owner details for the rows we are about to return, not the whole book.
     const ownerIds = [...new Set(inBucket.map(c => c.user_id).filter(Boolean))];
@@ -199,6 +221,8 @@ export const listRenewals = async (req, res) => {
       counts,
       states,
       buckets: BUCKETS.map(({ key, label }) => ({ key, label, count: counts[key] })),
+      monthlyBreakdown,
+      activeMonth: monthFilter,
       pagination: {
         total,
         page,

@@ -1,4 +1,4 @@
-// Prices in kobo. Monicredit expects Naira — convert before API calls.
+// Prices in kobo. Both Paystack and Monipay expect kobo — no Naira conversion needed.
 // vehicle_licence is required and cannot be deselected.
 export const RENEWAL_ITEMS = {
   VEHICLE_LICENCE: {
@@ -130,7 +130,7 @@ export const ORDER_TYPE = {
   DRIVER_LICENSE: 'driver_license'
 };
 
-// All values in kobo. Monicredit expects Naira — divide by 100 at API boundary.
+// All values in kobo. Both Paystack and Monipay expect kobo directly.
 export const PAYMENT_LIMITS = {
   MIN_AMOUNT: 10000,        // ₦100
   MAX_AMOUNT: 100000000,    // ₦1,000,000
@@ -140,9 +140,13 @@ export const PAYMENT_LIMITS = {
 
 export const PAYMENT_GATEWAY = {
   PAYSTACK: 'paystack',
-  MONICREDIT: 'monicredit',
+  MONIPAY: 'monipay',
   WALLET: 'wallet'
 };
+
+// Monipay's webhook is charge.success-shaped (same event name as Paystack's),
+// per their own spec — reuse PAYSTACK_EVENTS.CHARGE_SUCCESS rather than
+// duplicating identical event-name constants.
 
 export const PAYSTACK_EVENTS = {
   CHARGE_SUCCESS: 'charge.success',
@@ -168,9 +172,9 @@ export const PAYSTACK_ENDPOINTS = {
   RESOLVE_ACCOUNT: '/bank/resolve'
 };
 
-export const MONICREDIT_ENDPOINTS = {
-  INITIALIZE: '/payment/transactions/init-transaction',
-  VERIFY: '/payment/transactions/verify-transaction'
+export const MONIPAY_ENDPOINTS = {
+  INITIALIZE: '/transaction/initialize',
+  VERIFY: '/transaction/verify'
 };
 
 export const HTTP_STATUS = {
@@ -200,9 +204,9 @@ export const ERROR_MESSAGES = {
   PAYSTACK_WEBHOOK_INVALID: 'Invalid webhook signature',
   PAYSTACK_API_ERROR: 'Paystack API error',
   
-  MONICREDIT_INIT_FAILED: 'Failed to initialize Monicredit payment',
-  MONICREDIT_VERIFY_FAILED: 'Failed to verify Monicredit payment',
-  MONICREDIT_API_ERROR: 'Monicredit API error',
+  MONIPAY_INIT_FAILED: 'Failed to initialize Monipay payment',
+  MONIPAY_VERIFY_FAILED: 'Failed to verify Monipay payment',
+  MONIPAY_API_ERROR: 'Monipay API error',
   INVALID_PAYMENT_GATEWAY: 'Invalid payment gateway selected',
   
   SUBSCRIPTION_NOT_FOUND: 'Subscription not found',
